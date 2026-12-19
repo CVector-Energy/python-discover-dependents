@@ -15,6 +15,12 @@ publisher's workflow is the whole point.
 
 Two jobs, because the fan-out is a matrix and only the caller can declare one.
 
+Each job gets its GitHub token from the CVector token broker, through
+`CVector-Energy/meta-software/.github/actions/app-token`, so no workflow holds the GitHub App's
+private key: an org-wide read token for discovery, and one write token per dependent for the
+bump. Passing `app-id` and `app-private-key` instead, to have the action mint its own token,
+still works.
+
 ```yaml
 name: Bump dependents
 
@@ -25,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # the token broker identifies the workflow by its OIDC token
 
 # Never cancel: two runs racing on the same branch would have the second push rejected as
 # non-fast-forward, and a run cancelled mid-fan-out leaves the consumers it had not reached on
@@ -41,12 +48,17 @@ jobs:
       repositories: ${{ steps.discover.outputs.repositories }}
       has-dependents: ${{ steps.discover.outputs.has-dependents }}
     steps:
-      - uses: CVector-Energy/python-discover-dependents@v1
+      - uses: CVector-Energy/meta-software/.github/actions/app-token@<sha>
+        id: token
+        with:
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+
+      - uses: CVector-Energy/python-discover-dependents@v1.1.0
         id: discover
         with:
           package: my-package
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
 
   bump:
     needs: discover
@@ -58,13 +70,20 @@ jobs:
       matrix:
         repository: ${{ fromJSON(needs.discover.outputs.repositories) }}
     steps:
-      - uses: CVector-Energy/python-bump-dependents@v1
+      - uses: CVector-Energy/meta-software/.github/actions/app-token@<sha>
+        id: token
+        with:
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: CVector-Energy/python-bump-dependents@v2.1.0
         with:
           package: my-package
           repository: ${{ matrix.repository }}
           version: ${{ needs.discover.outputs.version }}
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
 ```
 
 ### Waiting for a private index
@@ -87,12 +106,13 @@ steps mid-sequence.
           role-to-assume: arn:aws:iam::000000000000:role/MyPackage-Bump
           aws-region: us-east-1
 
-      - uses: CVector-Energy/python-discover-dependents@v1
+      # ... the app-token step from the example above ...
+
+      - uses: CVector-Energy/python-discover-dependents@v1.1.0
         id: discover
         with:
           package: my-package
-          app-id: ${{ vars.APP_ID }}
-          app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          token: ${{ steps.token.outputs.token }}
           wait-command: |
             aws codeartifact describe-package-version \
               --domain my-domain --domain-owner 000000000000 \
@@ -109,8 +129,9 @@ statically — which runs third-party code in the same job that holds the regist
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
 | `package` | yes | | Package name as it appears in dependents' `pyproject.toml`. |
-| `app-id` | yes | | Client ID of a GitHub App installed org-wide. |
-| `app-private-key` | yes | | Private key of that app. |
+| `token` | one of | | A token that reads every repository in the org. Used instead of minting one from the app. |
+| `app-id` | one of | | Client ID of a GitHub App installed org-wide, when no `token` is given. |
+| `app-private-key` | one of | | Private key of that app, when no `token` is given. |
 | `owner` | no | calling repo's owner | Org to search. |
 | `self` | no | calling repo | Repository name to exclude from results. |
 | `version` | no | the release tag, `v` stripped | Version to roll out. |
@@ -128,7 +149,7 @@ statically — which runs third-party code in the same job that holds the regist
 | `repositories` | JSON array of bare repository names, ready for `fromJSON` in a matrix. |
 | `count` | How many dependents were found. |
 | `has-dependents` | `"true"` when at least one was found. Gate the bump job on this. |
-| `token` | The org-read GitHub App token, for callers that need to keep searching. |
+| `token` | The org-read token discovery searched with, for callers that need to keep searching. |
 
 ## Behaviour worth knowing
 
@@ -147,7 +168,7 @@ consumes it.
 Hitting it means the dependent list may be short, and silently bumping a subset is worse than
 stopping.
 
-**The app token is deliberately unscoped.** Code search spans the org, and naming the dependent
+**The read token is deliberately unscoped.** Code search spans the org, and naming the dependent
 repositories in the workflow is the hard-coded list this action exists to avoid. It requests
 read-only contents access; the write-capable tokens are minted per consumer, one repository
 each, by the bump half.
@@ -177,7 +198,8 @@ shellcheck scripts/*.sh
 - [`aws-ga-deployment-role`](https://github.com/CVector-Energy/aws-ga-deployment-role) —
   Terraform module for the GitHub OIDC role the `wait-command` example assumes.
 - [`actions/create-github-app-token`](https://github.com/actions/create-github-app-token) —
-  mints the org-read token this action searches with.
+  mints the org-read token this action searches with when it is given an app key instead of a
+  token.
 
 Consumer-side alternatives, which poll for upgrades instead of being pushed them:
 [Dependabot](https://docs.github.com/en/code-security/dependabot) and
