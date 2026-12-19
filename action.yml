@@ -28,16 +28,26 @@ inputs:
   package:
     description: The package name as it appears in dependents' pyproject.toml.
     required: true
+  token:
+    description: >-
+      A GitHub token that can read the contents of every repository in the org, used instead of
+      minting one from app-id and app-private-key. Pass one from the CVector token broker
+      (CVector-Energy/meta-software/.github/actions/app-token with `owner` and
+      `permission-contents: read`) so no workflow holds the App's private key.
+    required: false
+    default: ""
   app-id:
     description: >-
-      Client ID of a GitHub App installed org-wide. Code search spans the org, and naming the
-      dependent repositories in the workflow is the hard-coded list this action exists to
-      avoid, so discovery needs an unscoped read. The write-capable tokens are minted per
-      consumer by the bump action, scoped to one repository each.
-    required: true
+      Client ID of a GitHub App installed org-wide, when no token is given. Code search spans
+      the org, and naming the dependent repositories in the workflow is the hard-coded list this
+      action exists to avoid, so discovery needs an unscoped read. The write-capable tokens are
+      minted per consumer, scoped to one repository each.
+    required: false
+    default: ""
   app-private-key:
-    description: Private key of that GitHub App.
-    required: true
+    description: Private key of that GitHub App, when no token is given.
+    required: false
+    default: ""
   owner:
     description: Org to search. Defaults to the calling repository's owner.
     required: false
@@ -94,14 +104,16 @@ outputs:
     description: '"true" when at least one dependent was found. Gate the bump job on this so an empty matrix does not fail the run.'
     value: ${{ steps.discover.outputs.has-dependents }}
   token:
-    description: The org-read GitHub App token, for callers that need to keep searching.
-    value: ${{ steps.app.outputs.token }}
+    description: The org-read token discovery searched with (the token input, or the one minted from the App key), for callers that need to keep searching.
+    value: ${{ inputs.token || steps.app.outputs.token }}
 
 runs:
   using: composite
   steps:
     - name: Create GitHub App token
       id: app
+      # Skipped when the caller passes a token, so the App key is needed only by callers still on it.
+      if: inputs.token == ''
       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0 # zizmor: ignore[github-app] org-wide read is required for discovery; see the app-id input
       with:
         client-id: ${{ inputs.app-id }}
@@ -157,7 +169,7 @@ runs:
       id: discover
       shell: bash
       env:
-        GH_TOKEN: ${{ steps.app.outputs.token }}
+        GH_TOKEN: ${{ inputs.token || steps.app.outputs.token }}
         OWNER: ${{ inputs.owner }}
         PACKAGE: ${{ inputs.package }}
         SELF: ${{ inputs.self }}
